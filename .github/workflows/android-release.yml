@@ -1,0 +1,202 @@
+# Android release of the FionaPreroll fork of openScale, for the F-Droid repo
+# FionaPreroll/fdroid. Made from templates/android-release.yml of that repo;
+# the standard behind it is docs/app-release-standard.md there.
+#
+# Releases come from version tags only: pushing the tag fiona-vX.Y.Z builds
+# openscale-fiona-X.Y.Z.apk with versionCode X*10000 + Y*100 + Z and
+# versionName X.Y.Z, and publishes it as the GitHub release of that tag.
+# The tag number, not upstream's versionCode in build.gradle.kts, sets the
+# version, so merges from upstream never move it. Y and Z must stay below
+# 100, and every new tag must be higher than the last one.
+#
+# The release notes are fiona/metadata/android/en-GB/changelogs/<versionCode>.txt
+# (the same file the F-Droid repo shows as the changelog). The build fails if
+# it is missing, so write it before you tag.
+#
+# Two jobs:
+#   build    builds an UNSIGNED release APK. It never sees the signing key,
+#            so nothing from the repository (Gradle, plugins) can read it.
+#   release  runs in the environment android-release, which holds the key.
+#            It checks out nothing and runs no code from the repository:
+#            it signs with apksigner from the runner's Android SDK, checks
+#            that the APK carries the expected certificate, publishes the
+#            release and notifies the F-Droid repo.
+#
+# This workflow deliberately has no pull_request trigger: pull requests are
+# built and tested by ci_master.yml, which has no access to the environment.
+# Never add pull_request_target or workflow_run. What keeps the key safe is
+# the environment's deployment rule (branch main and tags fiona-v*), and the
+# tag ruleset that lets only the owner create fiona-v* tags, not the `if:`
+# below: anyone who can push can edit this file on a branch, but a job on a
+# ref the rule does not allow is refused the environment and its secrets.
+#
+# Needs in the repository:
+#   environment android-release, REQUIRED: deployment branches and tags
+#   "Selected branches and tags" with only the branch main and the tag
+#   pattern fiona-v*, with the secrets
+#     ANDROID_KEYSTORE_BASE64    the app's keystore (PKCS12), base64
+#     ANDROID_KEYSTORE_PASSWORD  its password (also the key's password)
+#     ANDROID_KEY_ALIAS          the key's alias
+#     FDROID_DISPATCH_TOKEN      optional, see the standard
+#   (never as repository or organization secrets) and the variable
+#     ANDROID_SIGNER_SHA256      SHA-256 of the app's signing certificate,
+#                                lowercase hex without colons, also in the
+#                                environment, so it is as protected as the key
+name: Android release
+
+on:
+  push:
+    tags: ["fiona-v*"]
+  # From a fiona-v* tag: rebuild and republish that release. From a branch:
+  # a test build only, the release job is skipped.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      version_name: ${{ steps.version.outputs.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The build tools need no token; none is left in .git/config.
+          persist-credentials: false
+      # A tampered gradle-wrapper.jar would run in this job and end up in
+      # the APK that the release job signs.
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      # fiona-vX.Y.Z -> versionCode X*10000 + Y*100 + Z, versionName X.Y.Z.
+      - name: Version from the tag
+        id: version
+        run: |
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "Not a tag: test build with the defaults from build.gradle.kts, no release."
+            echo "name=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! [[ "$GITHUB_REF_NAME" =~ ^fiona-v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME is not fiona-vX.Y.Z"; exit 1
+          fi
+          major=$((10#${BASH_REMATCH[1]})); minor=$((10#${BASH_REMATCH[2]})); patch=$((10#${BASH_REMATCH[3]}))
+          if [ "$major" -lt 1 ] || [ "$minor" -gt 99 ] || [ "$patch" -gt 99 ]; then
+            echo "::error::Tag $GITHUB_REF_NAME: X must be at least 1, Y and Z at most 99"; exit 1
+          fi
+          code=$((major * 10000 + minor * 100 + patch))
+          name="$major.$minor.$patch"
+          notes="fiona/metadata/android/en-GB/changelogs/$code.txt"
+          [ -s "$notes" ] || { echo "::error::Release notes $notes missing"; exit 1; }
+          cp "$notes" "$GITHUB_WORKSPACE/notes.md"
+          echo "versionCode $code, versionName $name"
+          echo "VERSION_CODE=$code" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=$name" >> "$GITHUB_ENV"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      # The release build type has NO signingConfig, so Gradle writes an
+      # unsigned APK.
+      - name: Build the unsigned release APK
+        working-directory: android_app
+        run: |
+          ./gradlew assembleRelease --no-daemon
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/release/*.apk)
+          [ "${#apks[@]}" -eq 1 ] || { echo "::error::Expected one release APK, found: ${apks[*]}"; exit 1; }
+          mv "${apks[0]}" "$GITHUB_WORKSPACE/unsigned.apk"
+          touch "$GITHUB_WORKSPACE/notes.md"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-apk
+          path: |
+            unsigned.apk
+            notes.md
+          retention-days: 7
+          if-no-files-found: error
+
+  release:
+    needs: build
+    # Only a convenience: the environment's deployment rule and the tag
+    # ruleset are what enforce it.
+    if: startsWith(github.ref, 'refs/tags/fiona-v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: android-release
+    permissions:
+      contents: write
+    concurrency:
+      group: android-release
+      cancel-in-progress: false
+    env:
+      VERSION_NAME: ${{ needs.build.outputs.version_name }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-apk
+
+      - name: Sign
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          [ -n "$KEYSTORE" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] \
+            || { echo "::error::Signing secrets missing in the environment android-release"; exit 1; }
+          [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::No version from the build job"; exit 1; }
+          echo "APK_NAME=openscale-fiona-$VERSION_NAME.apk" >> "$GITHUB_ENV"
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          ks="$RUNNER_TEMP/release.p12"
+          printf '%s' "$KEYSTORE" | base64 --decode > "$ks"
+          "$tools/apksigner" sign --ks "$ks" --ks-pass env:KEYSTORE_PASSWORD \
+            --ks-key-alias "$KEY_ALIAS" --key-pass env:KEYSTORE_PASSWORD \
+            --out "openscale-fiona-$VERSION_NAME.apk" unsigned.apk
+          rm -f "$ks"
+
+      # Refuses to publish an APK signed with any other key, such as a debug
+      # key that slipped in.
+      - name: Check the signing certificate
+        env:
+          EXPECTED: ${{ vars.ANDROID_SIGNER_SHA256 }}
+        run: |
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          got="$("$tools/apksigner" verify --print-certs "$APK_NAME" \
+            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          echo "Signed with $got"
+          [ -n "$EXPECTED" ] || { echo "::error::Variable ANDROID_SIGNER_SHA256 missing in the environment android-release"; exit 1; }
+          [ "$got" = "$EXPECTED" ] || { echo "::error::Expected $EXPECTED"; exit 1; }
+
+      # One release per tag. A rerun on the same tag replaces the APK.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          title="openScale Fiona $VERSION_NAME"
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$APK_NAME" --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "$title" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" "$APK_NAME" --verify-tag \
+              --title "$title" --notes-file notes.md
+          fi
+
+      - name: Notify the F-Droid repo
+        env:
+          GH_TOKEN: ${{ secrets.FDROID_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "No FDROID_DISPATCH_TOKEN: the F-Droid repo picks the release up within the hour."
+            exit 0
+          fi
+          gh api repos/FionaPreroll/fdroid/dispatches -f event_type=app-released \
+            -f "client_payload[repo]=$GITHUB_REPOSITORY" \
+            || echo "::warning::F-Droid repo not notified"

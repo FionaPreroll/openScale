@@ -43,8 +43,10 @@ jobs:
         run: ./gradlew compileDebugAndroidTestKotlin
       - name: Build APK
         run: ./gradlew assembleDebug
+      # Upstream's dev-build (a debug-signed APK). Not in the FionaPreroll fork: its releases
+      # come only from android-release.yml, signed with the fork's own key.
       - uses: "marvinpinto/action-automatic-releases@latest"
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.repository == 'oliexdev/openScale'
         with:
           repo_token: "${{ secrets.GITHUB_TOKEN }}"
           automatic_release_tag: "dev-build"
@@ -96,7 +98,10 @@ jobs:
 
   # Keep the `weblate` branch (Weblate's push target) in sync with master so
   # Weblate's rebased translation pushes stay fast-forward and don't fail.
+  # Upstream only: Weblate pushes to oliexdev/openScale, and the fork has no weblate branch.
+  # Also only on push, so a pull request's merge commit never lands on the branch.
   sync-weblate:
+    if: github.event_name == 'push' && github.repository == 'oliexdev/openScale'
     runs-on: ubuntu-latest
     permissions:
       contents: write

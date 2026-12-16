@@ -1,9 +1,6 @@
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileNotFoundException
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Properties
 import java.util.TimeZone
 
 plugins {
@@ -39,58 +36,6 @@ android {
         testInstrumentationRunner = "com.health.openscale.ScreenshotTestRunner"
     }
 
-    signingConfigs {
-        create("release") {
-            val keystorePropertiesFile = rootProject.file("../../openScale.keystore")
-            val keystoreProperties = Properties()
-            var propertiesLoaded : Boolean
-
-            try {
-                FileInputStream(keystorePropertiesFile).use { fis ->
-                    keystoreProperties.load(fis)
-                }
-                propertiesLoaded = true
-            } catch (_: FileNotFoundException) {
-                project.logger.warn("Keystore properties file not found: ${keystorePropertiesFile.absolutePath}. Release signing might fail if not configured via environment variables.")
-                propertiesLoaded = false
-            }
-
-            if (propertiesLoaded && keystoreProperties.containsKey("releaseKeyStore")) {
-                storeFile = file(rootProject.projectDir.canonicalPath + "/" + keystoreProperties.getProperty("releaseKeyStore"))
-                keyAlias = keystoreProperties.getProperty("releaseKeyAlias")
-                keyPassword = keystoreProperties.getProperty("releaseKeyPassword")
-                storePassword = keystoreProperties.getProperty("releaseStorePassword")
-            } else {
-                project.logger.warn("Release signing information not fully loaded from properties. Ensure it's set via environment variables or the properties file is correct.")
-            }
-        }
-
-        create("oss") {
-            val keystoreOSSPropertiesFile = rootProject.file("../../openScale_oss.keystore")
-            val keystoreOSSProperties = Properties()
-            var propertiesLoaded : Boolean
-
-            try {
-                FileInputStream(keystoreOSSPropertiesFile).use { fis ->
-                    keystoreOSSProperties.load(fis)
-                }
-                propertiesLoaded = true
-            } catch (_: FileNotFoundException) {
-                project.logger.warn("OSS Keystore properties file not found: ${keystoreOSSPropertiesFile.absolutePath}. OSS signing might fail if not configured via environment variables.")
-                propertiesLoaded = false
-            }
-
-            if (propertiesLoaded && keystoreOSSProperties.containsKey("releaseKeyStore")) {
-                storeFile = file(rootProject.projectDir.canonicalPath + "/" + keystoreOSSProperties.getProperty("releaseKeyStore"))
-                keyAlias = keystoreOSSProperties.getProperty("releaseKeyAlias")
-                keyPassword = keystoreOSSProperties.getProperty("releaseKeyPassword")
-                storePassword = keystoreOSSProperties.getProperty("releaseStorePassword")
-            } else {
-                project.logger.warn("OSS signing information not fully loaded from properties. Ensure it's set via environment variables or the properties file is correct.")
-            }
-        }
-    }
-
     buildTypes {
         configureEach {
             buildConfigField("String", "GIT_SHA", "\"${gitSha()}\"")
@@ -105,7 +50,8 @@ android {
         }
 
         release {
-            signingConfig = signingConfigs.getByName("release")
+            // No signingConfig: Gradle writes app-release-unsigned.apk, and the release
+            // workflow signs it outside the build (see .github/workflows/android-release.yml).
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -126,7 +72,6 @@ android {
 
         create("oss") {
             initWith(getByName("release"))
-            signingConfig = signingConfigs.getByName("oss")
             applicationIdSuffix = ".oss"
             versionNameSuffix = "-oss"
             manifestPlaceholders["appName"] = "openScale"
@@ -194,6 +139,32 @@ androidComponents {
                         }
                     }
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// FionaPreroll fork. Kept in one block so that merges from upstream (oliexdev/openScale), which
+// bump versionCode/versionName in defaultConfig above, do not touch it and do not conflict.
+//
+// - Own applicationId, so the fork installs next to upstream's openScale. The namespace (and so
+//   the R and BuildConfig packages) stays com.health.openscale.
+// - Own app name on the launcher.
+// - versionCode and versionName come from the release tag fiona-vX.Y.Z via the environment
+//   variables VERSION_CODE (X*10000 + Y*100 + Z) and VERSION_NAME (X.Y.Z), set by
+//   .github/workflows/android-release.yml. Upstream's numbers in defaultConfig are only the
+//   harmless defaults for local builds.
+// ---------------------------------------------------------------------------------------------
+android {
+    defaultConfig {
+        applicationId = "com.health.openscale.fiona"
+        manifestPlaceholders["appName"] = "openScale Fiona"
+
+        providers.environmentVariable("VERSION_CODE").orNull?.takeIf { it.isNotBlank() }?.let {
+            versionCode = it.toInt()
+        }
+        providers.environmentVariable("VERSION_NAME").orNull?.takeIf { it.isNotBlank() }?.let {
+            versionName = it
         }
     }
 }
