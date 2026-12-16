@@ -98,7 +98,10 @@ jobs:
 
   # Keep the `weblate` branch (Weblate's push target) in sync with master so
   # Weblate's rebased translation pushes stay fast-forward and don't fail.
+  # Upstream only: Weblate pushes to oliexdev/openScale, and the fork has no weblate branch.
+  # Also only on push, so a pull request's merge commit never lands on the branch.
   sync-weblate:
+    if: github.event_name == 'push' && github.repository == 'oliexdev/openScale'
     runs-on: ubuntu-latest
     permissions:
       contents: write
