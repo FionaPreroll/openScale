@@ -1,0 +1,5 @@
+First release of openScale Fiona, a fork of openScale with its own package name and a new signing key.
+* New signing key: earlier builds of this fork were signed with a key that is no longer trusted, and they are not updated to this release. If you have one, save your data in it first (Settings, Backup database), uninstall it, install this release and restore the backup there (Settings, Restore database).
+* Installs next to the original openScale and does not replace it.
+* Background measurement when the saved scale wakes up (Android 13 or newer).
+* Vitafit VT715 support; openScale's results on the display of Vitafit scales.
