@@ -168,8 +168,16 @@ jobs:
           EXPECTED: ${{ vars.ANDROID_SIGNER_SHA256 }}
         run: |
           tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
-          got="$("$tools/apksigner" verify --print-certs "$APK_NAME" \
-            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          # Newer apksigner versions print "V3.0 Signer: certificate ..." instead of
+          # "Signer #1 certificate ...": take every form, and require exactly one signer.
+          out="$("$tools/apksigner" verify --print-certs "$APK_NAME" 2>&1)" \
+            || { printf '%s\n' "$out"; echo "::error::The signed APK does not verify"; exit 1; }
+          printf '%s\n' "$out"
+          got="$(printf '%s\n' "$out" \
+            | sed -nE 's/^(V[0-9.]+ )?Signer[^:]*:? *certificate SHA-256 digest: *([0-9a-fA-F]{64}).*$/\2/p' \
+            | tr 'A-F' 'a-f' | sort -u)"
+          [ -n "$got" ] && [ "$(printf '%s\n' "$got" | wc -l)" -eq 1 ] \
+            || { echo "::error::Expected exactly one signing certificate in apksigner's answer"; exit 1; }
           echo "Signed with $got"
           [ -n "$EXPECTED" ] || { echo "::error::Variable ANDROID_SIGNER_SHA256 missing in the environment android-release"; exit 1; }
           [ "$got" = "$EXPECTED" ] || { echo "::error::Expected $EXPECTED"; exit 1; }
